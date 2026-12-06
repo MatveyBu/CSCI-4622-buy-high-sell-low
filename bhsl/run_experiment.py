@@ -2,24 +2,45 @@
 
     python -m bhsl.run_experiment                          # baseline: own-stock features
     python -m bhsl.run_experiment --feature-set own_us_intl
+    python -m bhsl.run_experiment --feature-set own_us_intl --per-regime
+
+--per-regime trains a separate model for each volatility tercile (training rows are
+assigned with the training-period cutoffs) and predicts each test row with the model
+for its regime. Results go to results/<feature_set>_per_regime/.
 
 Outputs land in results/<feature_set>/: predictions, metrics overall / by year /
-by regime, and feature importances averaged over folds.
+by regime, and feature importances (per test year and averaged over years).
 """
 
 import argparse
 import time
 
+import numpy as np
 import pandas as pd
 
 from bhsl import config
 from bhsl.evaluate import assign_regimes, metrics_by, vol_tercile_cutoffs
-from bhsl.features import FEATURE_SETS
+from bhsl.features import FEATURE_SETS, add_interactions
 from bhsl.models import MODEL_NAMES, feature_importance, make_model
 from bhsl.splits import walk_forward_splits
 
 
-def run(df, feature_set, models, first_test_year):
+def fit_predict(name, X_train, y_train, X_test, train_groups=None, test_groups=None):
+    """Fit one model (or one per group) and return test probabilities and the model(s)."""
+    if train_groups is None:
+        model = make_model(name).fit(X_train, y_train)
+        return model.predict_proba(X_test)[:, 1], [model]
+    prob = np.full(len(X_test), np.nan)
+    fitted = []
+    for group in np.unique(test_groups):
+        tr, te = train_groups == group, test_groups == group
+        model = make_model(name).fit(X_train[tr], y_train[tr])
+        prob[te] = model.predict_proba(X_test[te])[:, 1]
+        fitted.append(model)
+    return prob, fitted
+
+
+def run(df, feature_set, models, first_test_year, per_regime=False):
     features = FEATURE_SETS[feature_set]
     X = df[features].to_numpy()
     y = df["label"].to_numpy()
@@ -27,11 +48,15 @@ def run(df, feature_set, models, first_test_year):
     preds, importances = [], []
     for year, train_idx, test_idx in walk_forward_splits(df["Date"], df["label_end_date"], first_test_year):
         train, test = df.iloc[train_idx], df.iloc[test_idx]
-        regimes = assign_regimes(test, vol_tercile_cutoffs(train))
+        cutoffs = vol_tercile_cutoffs(train)
+        regimes = assign_regimes(test, cutoffs)
+        groups = {}
+        if per_regime:
+            groups = {"train_groups": assign_regimes(train, cutoffs)["vol_regime"].to_numpy(),
+                      "test_groups": regimes["vol_regime"].to_numpy()}
         for name in models:
             start = time.time()
-            model = make_model(name).fit(X[train_idx], y[train_idx])
-            prob = model.predict_proba(X[test_idx])[:, 1]
+            prob, fitted = fit_predict(name, X[train_idx], y[train_idx], X[test_idx], **groups)
             preds.append(pd.DataFrame({
                 "Date": test["Date"].to_numpy(), "Ticker": test["Ticker"].to_numpy(),
                 "test_year": year, "model": name, "feature_set": feature_set,
@@ -40,8 +65,10 @@ def run(df, feature_set, models, first_test_year):
                 "vol_regime": regimes["vol_regime"].to_numpy(),
                 "trend_regime": regimes["trend_regime"].to_numpy(),
             }))
-            imp = feature_importance(model, features)
-            if imp:
+            imps = [feature_importance(m, features) for m in fitted]
+            if imps[0]:
+                # Per-regime: average over the regime models.
+                imp = {f: float(np.mean([d[f] for d in imps])) for f in features}
                 importances.append({"model": name, "test_year": year, **imp})
             print(f"  {year} {name:<9} train={len(train_idx):>7,} test={len(test_idx):>6,} "
                   f"({time.time() - start:.1f}s)")
@@ -54,13 +81,16 @@ def main():
     parser.add_argument("--feature-set", default="own", choices=FEATURE_SETS)
     parser.add_argument("--models", nargs="+", default=MODEL_NAMES, choices=MODEL_NAMES)
     parser.add_argument("--first-test-year", type=int, default=config.FIRST_TEST_YEAR)
+    parser.add_argument("--per-regime", action="store_true",
+                        help="train one model per volatility tercile")
     args = parser.parse_args()
 
     df = pd.read_parquet(config.DATASET).sort_values(["Date", "Ticker"]).reset_index(drop=True)
+    df = add_interactions(df)
     print(f"Feature set '{args.feature_set}' ({len(FEATURE_SETS[args.feature_set])} features), "
-          f"{len(df):,} rows")
+          f"{len(df):,} rows{', one model per volatility regime' if args.per_regime else ''}")
 
-    preds, importances = run(df, args.feature_set, args.models, args.first_test_year)
+    preds, importances = run(df, args.feature_set, args.models, args.first_test_year, args.per_regime)
 
     overall = metrics_by(preds, [])
     by_year = metrics_by(preds, ["test_year"])
@@ -69,13 +99,14 @@ def main():
         metrics_by(preds, ["trend_regime"]).rename(columns={"trend_regime": "regime"}).assign(regime_type="trend"),
     ], ignore_index=True)
 
-    out_dir = config.RESULTS_DIR / args.feature_set
+    out_dir = config.RESULTS_DIR / (args.feature_set + ("_per_regime" if args.per_regime else ""))
     out_dir.mkdir(parents=True, exist_ok=True)
     preds.to_parquet(out_dir / "predictions.parquet", index=False)
     overall.to_csv(out_dir / "metrics_overall.csv", index=False)
     by_year.to_csv(out_dir / "metrics_by_year.csv", index=False)
     by_regime.to_csv(out_dir / "metrics_by_regime.csv", index=False)
     if not importances.empty:
+        importances.to_csv(out_dir / "feature_importance_by_year.csv", index=False)
         importances.groupby("model").mean(numeric_only=True).drop(columns="test_year").T \
             .to_csv(out_dir / "feature_importance.csv")
 

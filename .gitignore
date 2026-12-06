@@ -14,5 +14,6 @@ venv/
 data/stocks/
 data/processed/
 
-# Experiment outputs
-results/
+# Experiment outputs: keep metrics, comparison tables and figures; skip bulky predictions and logs
+results/**/*.parquet
+results/*.log

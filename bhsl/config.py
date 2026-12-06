@@ -15,6 +15,14 @@ BENCHMARK = "NYA"
 US_INDEXES = ["NYA", "IXIC"]
 INTL_INDEXES = ["GSPTSE", "GDAXI", "N225", "HSI", "SSMI", "N100", "KS11"]
 CORE_INDEXES = US_INDEXES + INTL_INDEXES
+# Robustness check only: more Asian markets with full 2000-2021 coverage. India (NSEI,
+# from 2007) and South Africa (J203.JO, from 2012) start too late to use.
+EXTRA_INTL_INDEXES = ["000001.SS", "399001.SZ", "TWII"]
+# Chinese markets close for a week at Lunar New Year and in October, so the extra
+# indexes may carry their last close forward longer (a 0% return while closed).
+EXTRA_FFILL_LIMIT = 10
+# Rolling window (trading days) for each stock's beta to the benchmark.
+BETA_WINDOW = 60
 
 # Modeling window. Downloads start a year early so 200-day moving averages are
 # warmed up by START_DATE. END_DATE is the last NYA row in the Kaggle file.
