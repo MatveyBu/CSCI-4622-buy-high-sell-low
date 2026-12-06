@@ -4,7 +4,7 @@
     python -m bhsl.run_experiment --feature-set own_us_intl
 
 Outputs land in results/<feature_set>/: predictions, metrics overall / by year /
-by regime, and feature importances averaged over folds.
+by regime, and feature importances (per test year and averaged over years).
 """
 
 import argparse
@@ -76,6 +76,7 @@ def main():
     by_year.to_csv(out_dir / "metrics_by_year.csv", index=False)
     by_regime.to_csv(out_dir / "metrics_by_regime.csv", index=False)
     if not importances.empty:
+        importances.to_csv(out_dir / "feature_importance_by_year.csv", index=False)
         importances.groupby("model").mean(numeric_only=True).drop(columns="test_year").T \
             .to_csv(out_dir / "feature_importance.csv")
 
