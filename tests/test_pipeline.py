@@ -7,7 +7,7 @@ import pytest
 from bhsl import config
 from bhsl.data import align_to_us_calendar
 from bhsl.evaluate import assign_regimes, vol_tercile_cutoffs
-from bhsl.features import ALL_FEATURES, build_dataset, forward_labels, market_features, own_stock_features
+from bhsl.features import STORED_FEATURES, extra_index_features, stock_beta, build_dataset, forward_labels, market_features, own_stock_features
 from bhsl.splits import walk_forward_splits
 
 
@@ -22,7 +22,7 @@ def synthetic():
     calendar = pd.bdate_range("1999-01-01", "2002-12-31")
     close = random_walk(calendar, ["AAA", "BBB", "CCC"], seed=0)
     volume = random_walk(calendar, close.columns, seed=1) * 1e4
-    index_prices = random_walk(calendar, config.CORE_INDEXES, seed=2)
+    index_prices = random_walk(calendar, config.CORE_INDEXES + config.EXTRA_INTL_INDEXES, seed=2)
     return calendar, close, volume, index_prices
 
 
@@ -45,6 +45,24 @@ def test_features_do_not_look_ahead(synthetic):
         market_features(index_prices).loc[before],
         market_features(shocked_idx).loc[before],
     )
+    bench, shocked_bench = index_prices[config.BENCHMARK], shocked_idx[config.BENCHMARK]
+    pd.testing.assert_frame_equal(
+        stock_beta(close, bench).loc[before], stock_beta(shocked_close, shocked_bench).loc[before],
+    )
+    pd.testing.assert_frame_equal(
+        extra_index_features(index_prices, calendar).loc[before],
+        extra_index_features(shocked_idx, calendar).loc[before],
+    )
+
+
+def test_beta_matches_regression_slope(synthetic):
+    calendar, close, _, index_prices = synthetic
+    bench = index_prices[config.BENCHMARK]
+    beta = stock_beta(close, bench, window=60)
+    t = 300
+    x = bench.pct_change().iloc[t - 59:t + 1].to_numpy()
+    y = close["AAA"].pct_change().iloc[t - 59:t + 1].to_numpy()
+    assert beta["AAA"].iloc[t] == pytest.approx(np.polyfit(x, y, 1)[0])
 
 
 def test_label_matches_manual_computation(synthetic):
@@ -85,7 +103,7 @@ def test_walk_forward_purges_overlapping_labels(synthetic):
 def test_build_dataset_shape(synthetic):
     calendar, close, volume, index_prices = synthetic
     df = build_dataset(close, volume, index_prices, calendar)
-    assert not df[ALL_FEATURES + ["label"]].isna().any().any()
+    assert not df[STORED_FEATURES + ["label"]].isna().any().any()
     assert df["Date"].min() >= pd.Timestamp(config.START_DATE)
     # Consecutive sample dates are SAMPLE_EVERY trading days apart.
     positions = calendar.get_indexer(df["Date"].drop_duplicates())

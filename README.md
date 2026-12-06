@@ -26,6 +26,9 @@ To reproduce the main experiment, run every feature set, then compare:
 
 ```bash
 for fs in own own_us own_us_intl all; do python -m bhsl.run_experiment --feature-set $fs; done
+# follow-ups (each ~5-15 min, can run in parallel)
+for fs in own_us_x own_us_intl_x own_us_intl_ext; do python -m bhsl.run_experiment --feature-set $fs; done
+python -m bhsl.run_experiment --feature-set own_us_intl --per-regime
 python -m bhsl.compare             # -> results/comparison/*.csv, results/figures/*.png
 ```
 
@@ -49,7 +52,9 @@ bhsl/
   download_stocks.py     CLI: fetch and cache stock prices
   make_dataset.py        CLI: build the modeling table
   run_experiment.py      CLI: walk-forward train + evaluate, write results
-  compare.py             CLI: feature-set lift with date-bootstrap CIs, figures
+  compare.py             CLI: feature-set lift, regime differences, accuracy vs majority,
+                         calibration, all with date-bootstrap CIs; results figures
+  figures.py, plotting.py  data/method figures; shared slide style
 notebooks/               exploration and figures
 tests/                   synthetic-data tests for look-ahead, labels, splits
 results/<feature_set>/   predictions + metrics CSVs                                [ignored]
@@ -82,6 +87,12 @@ Asian and European markets close before the US session, and the TSX closes at th
 | `own_us` | + US market | control: what plain market context gives |
 | `own_us_intl` | + international | **main experiment** (compare with `own_us`) |
 | `all` | + regime features | full model |
+| `own_us_x` | `own_us` + 60-day stock beta + beta × each US index return | follow-up: interactions |
+| `own_us_intl_x` | `own_us_x` + international + beta × each international return | follow-up: interactions (compare with `own_us_x`) |
+| `own_us_intl_ext` | `own_us_intl` + Shanghai, Shenzhen, Taiwan (10 foreign markets) | follow-up: robustness |
+| `own_us_intl --per-regime` | `own_us_intl`, one model per volatility tercile | follow-up: regime-specific models |
+
+*Why interactions.* An index return is the same number for every stock on a given day, so on its own it can only move every stock's prediction together. Beta × index return lets a foreign sell-off push high-beta stocks down more than low-beta ones, which is the only way index information could improve same-day ranking. India (from 2007) and South Africa (from 2012) start too late to use; the Chinese indexes are forward-filled up to 10 days because those markets close for a week at Lunar New Year and in October.
 
 **Validation.** Expanding-window walk-forward by year. For test year *Y* (2006 … 2021), the model trains on every row whose label is fully resolved before Jan 1 of *Y*. Training rows whose 5-day forward window reaches into *Y* are purged. Random splits are never used.
 
@@ -92,6 +103,10 @@ Asian and European markets close before the US session, and the TSX closes at th
 **Comparing feature sets** (`bhsl/compare.py`). Every feature set is evaluated on identical rows and splits, so we compare the predictions row by row (paired). The 95% confidence intervals come from a bootstrap that resamples whole *dates*, not rows: all stocks on the same day move together, and resampling rows would make the intervals far too narrow. Two AUCs are reported:
 - **Pooled AUC:** one AUC over all test rows. It rewards ranking stocks against each other *and* predicting what share of stocks beats NYA in a given week.
 - **Cross-sectional AUC:** AUC within each date, averaged over dates. It rewards only ranking stocks against each other on the same day. Index features take the same value for every stock on a date, so they can raise this number only through interactions with stock-level features. Logistic regression has no interaction terms, so for it, any gain from index features shows up in pooled AUC only.
+
+**Is a gain bigger in one regime?** Two overlapping confidence intervals don't settle that, so we test it directly: the gain in high volatility minus the gain in low volatility (and bear minus bull), with both gains recomputed on the same date resample.
+
+**Multiple comparisons.** Each table reports a raw bootstrap p-value and a Benjamini–Hochberg q-value (false discovery rate) over every overall and regime test in that table: 96 tests in the lift table (8 comparisons × 2 models × 6 slices), 32 in the regime-difference table, 108 in the vs-majority table.
 
 **Interpretation.** The results measure *predictive* value, not causation. A gain from international features means foreign returns contain information that is useful for forecasting; it doesn't mean foreign markets cause US moves. Both may respond to the same global news, and foreign markets may themselves be reacting to the previous US session. The question is only whether that information adds anything beyond what the stock's own history and the US market already provide.
 
@@ -127,16 +142,42 @@ Asian and European markets close before the US session, and the TSX closes at th
 | Bull | −0.001 [−0.007, +0.005] | −0.002 [−0.008, +0.004] |
 | Bear | −0.003 [−0.016, +0.008] | +0.007 [−0.005, +0.020] |
 
+### Is the gain bigger in stressed markets? (gain in regime A − gain in regime B)
+
+| Added group | Model | High − low vol | Bear − bull |
+|---|---|---|---|
+| US market | logreg | **+0.017** [+0.002, +0.034], p = 0.02, q = 0.30 | **+0.017** [+0.000, +0.033], p = 0.04, q = 0.34 |
+| US market | AdaBoost | +0.008 [−0.004, +0.019] | +0.002 [−0.010, +0.013] |
+| International | logreg | +0.001 [−0.012, +0.013] | −0.002 [−0.015, +0.011] |
+| International | AdaBoost | +0.006 [−0.007, +0.020], p = 0.37 | +0.009 [−0.004, +0.023], p = 0.14 |
+
+### Follow-up experiments: Δ AUC overall [95% CI]
+
+| Comparison | Logistic regression | AdaBoost |
+|---|---|---|
+| International, with beta interactions (`own_us_intl_x` vs `own_us_x`) | −0.004 [−0.012, +0.005] | +0.001 [−0.006, +0.008] |
+| … same, cross-sectional AUC | −0.000 [−0.008, +0.008] | +0.001 [−0.003, +0.006] |
+| Beta interactions (`own_us_intl_x` vs `own_us_intl`) | −0.003 [−0.009, +0.003] | −0.003 [−0.008, +0.002] |
+| 10 international markets (`own_us_intl_ext` vs `own_us`) | −0.004 [−0.010, +0.003] | −0.006 [−0.012, +0.000] |
+| One model per volatility tercile (vs one pooled model) | +0.000 [−0.006, +0.007] | −0.006 [−0.014, +0.001] |
+
+### Accuracy and calibration
+
+No model beats always predicting the training majority class ("outperform") on accuracy. With `own_us_intl`, logreg is 51.7% vs 51.8% for the majority guess (−0.1 pp [−1.0, +0.8]); AdaBoost is −0.0 pp [−0.9, +0.8]. In high-volatility and bear periods both models beat it by 1.2–1.7 pp, but those CIs include zero. Accuracy at a 0.5 threshold is the wrong yardstick for a signal this weak: the models rank better than chance (AUC) but rarely move a probability across 0.5 in the right direction. That's why the comparisons use AUC.
+
+Logistic regression is well calibrated (expected calibration error 0.012: when it says 53%, about 53% outperform). AdaBoost is overconfident (ECE 0.038): its probabilities run from about 40% to 63%, but the observed rate only spans 49–55%. That's why AdaBoost's Brier score is worse than the majority baseline's even though its AUC is higher.
+
 ### Findings
 
 1. **Q1: international markets add nothing measurable once the US market is included.** The gain is within ±0.002 AUC for both models, and every confidence interval contains zero.
-2. **Market context helps only in stressed markets.** Adding US *and* international features to the baseline raises AUC by about +0.015 in high-volatility periods (logreg +0.017 [+0.003, +0.030]; AdaBoost +0.015 [+0.002, +0.027]) and in bear markets. In calm markets it adds roughly nothing. Most of that gain comes from the US indexes (logreg high vol: +0.020 [+0.007, +0.034]); the international-only gain is never significant. AdaBoost's international gain is positive in high-vol and bear periods, which fits Q2's hypothesis, but the evidence is weak (p ≈ 0.13–0.18).
+2. **Q2: market context helps more in stressed markets, but the evidence is moderate.** Adding US *and* international features to the baseline raises AUC by about +0.015 in high-volatility periods (logreg +0.017 [+0.003, +0.030]; AdaBoost +0.015 [+0.002, +0.027]) and in bear markets, and roughly nothing in calm markets. Tested directly, the US-market gain for logreg is bigger in high than in low volatility by +0.017 [+0.002, +0.034] (p = 0.02). The international-only gain shows no regime difference (AdaBoost leans positive in bear markets, p = 0.14). **After the false-discovery-rate correction, none of these regime effects is significant (smallest q ≈ 0.19)**, so treat them as suggestive, not established. The Q1 null doesn't depend on the correction: the international gain is near zero even uncorrected.
 3. **The gain comes from timing, not stock picking.** Overall cross-sectional AUC (ranking stocks on the same day) moves by at most 0.0012 for any feature group, and no regime slice shows a significant cross-sectional gain. Market features help predict *how many* stocks beat NYA in a given week, mostly by picking up when large caps lead or lag the broad index. They don't help pick *which* stocks will win.
 4. **Feature importance overstates international features.** AdaBoost gives them about 40% of its importance (Hang Seng and Nikkei 5-day returns rank in the top 7), yet they don't improve test AUC. The trees split on them, but those splits don't carry over to new years. Part of that share also comes from numbers: the international group has 14 features to the own-stock group's 8. Importance measures usage, not value.
-5. **Regime features don't help as inputs.** The regimes are useful for slicing the evaluation, but adding them as features slightly *hurts* AdaBoost.
-6. Every model sits close to chance (AUC 0.51–0.52). Its value is as a controlled comparison, not a trading signal.
+5. **Regime information doesn't help as model input.** Adding regime features slightly *hurts* AdaBoost (−0.004 [−0.007, −0.000]). Training a separate model per volatility tercile doesn't help either: each model sees a third of the data, and the loss outweighs any gain from specializing.
+6. **The null result holds up under every follow-up.** Beta interactions give international features a way to change *which* stocks win; they don't, in pooled or cross-sectional AUC. Adding three more Asian markets doesn't help either (slightly worse, if anything, from the extra noise features).
+7. Every model sits close to chance (AUC 0.51–0.52) and doesn't beat the majority class on accuracy. Its value is as a controlled comparison, not a trading signal.
 
-Caveats: there are many slices, so a single p ≈ 0.03 should be read with that in mind (no multiple-testing correction). AdaBoost runs vary by about ±0.0006 AUC. Dates are resampled as whole units, but neighboring weeks are still correlated, so the confidence intervals may be slightly narrow.
+Caveats: AdaBoost runs vary by about ±0.0006 AUC. Dates are resampled as whole units, but neighboring weeks are still correlated, so the confidence intervals may be slightly narrow. The BH correction treats every slice as a separate hypothesis, which is conservative for the pre-planned Q1/Q2 tests.
 
 ### Figures (`results/figures/`, 16:9 for slides)
 
@@ -155,6 +196,11 @@ Caveats: there are many slices, so a single p ≈ 0.03 should be read with that 
 | `auc_by_year_{logreg,adaboost}.png` | AUC per test year for each feature set |
 | `importance_share_{logreg,adaboost}.png` | Feature-group share of importance by year |
 | `top_features_{logreg,adaboost}.png` | Top 12 features |
+| `regime_difference.png` | Q2 tested directly: gain in high − low vol and bear − bull |
+| `followups_lift.png` | Interactions, 10 markets, per-regime models: pooled and same-day AUC |
+| `intl_x_lift_cs_auc_by_regime.png` | International-with-interactions gain in same-day AUC, per regime |
+| `accuracy_vs_majority.png` | Accuracy minus the majority-class guess, per regime |
+| `calibration.png` | Predicted vs observed outperformance rate |
 
 Regenerate with `python -m bhsl.figures` (data and method figures) and `python -m bhsl.compare` (results figures).
 
@@ -170,9 +216,11 @@ Regenerate with `python -m bhsl.figures` (data and method figures) and `python -
 - [x] Run all four feature sets and tabulate the gains, overall and per regime
 - [x] Date-bootstrap significance for each gain
 - [x] Feature importance over time, including 2008 and 2020
-- [ ] **Interaction features** (e.g. stock beta × index return, stock vol × global vol), so international features can change *which* stocks win, not just how many
-- [ ] Test regime-specific models (train separately per volatility tercile) against a single pooled model
-- [ ] Add the other Kaggle indexes (Shanghai, Taiwan, India) as a robustness check
+- [x] Direct test of regime differences; false-discovery-rate correction
+- [x] Accuracy vs majority baseline; calibration
+- [x] Interaction features (stock beta × index return)
+- [x] Regime-specific models vs one pooled model
+- [x] Extra Kaggle indexes (Shanghai, Shenzhen, Taiwan) as a robustness check; India and South Africa start too late
 - [ ] EDA notebook built on the figures above
 - [ ] Stretch goals: lead-lag between markets, learned regimes (e.g. HMM), a simple long-short backtest, regression on `excess_return`
 

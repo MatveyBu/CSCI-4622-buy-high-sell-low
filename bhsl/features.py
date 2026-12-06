@@ -22,6 +22,15 @@ US_MARKET_FEATURES = [f"{idx}_ret_{w}d" for idx in config.US_INDEXES for w in (1
 INTL_FEATURES = [f"{idx}_ret_{w}d" for idx in config.INTL_INDEXES for w in (1, 5)]
 REGIME_FEATURES = ["mkt_vol_20d", "mkt_bull", "global_vol_20d", "global_dispersion_1d"]
 
+# Follow-up experiments.
+# Interactions: index returns are the same for every stock on a date, so on their own they
+# can only shift how many stocks beat the benchmark, not which ones. beta x index return
+# lets a market move push high- and low-beta stocks in different directions.
+BETA = "beta_60d"
+US_INTERACTIONS = [f"beta_x_{f}" for f in US_MARKET_FEATURES]
+INTL_INTERACTIONS = [f"beta_x_{f}" for f in INTL_FEATURES]
+EXTRA_INTL_FEATURES = [f"{idx}_ret_{w}d" for idx in config.EXTRA_INTL_INDEXES for w in (1, 5)]
+
 # Nested feature sets for the experiments. "own" is the baseline; comparing
 # "own_us" to "own_us_intl" isolates what international markets add beyond the US market.
 FEATURE_SETS = {
@@ -29,8 +38,25 @@ FEATURE_SETS = {
     "own_us": OWN_FEATURES + US_MARKET_FEATURES,
     "own_us_intl": OWN_FEATURES + US_MARKET_FEATURES + INTL_FEATURES,
     "all": OWN_FEATURES + US_MARKET_FEATURES + INTL_FEATURES + REGIME_FEATURES,
+    # Same comparison (does international add to US?) with beta interactions on both sides.
+    "own_us_x": OWN_FEATURES + [BETA] + US_MARKET_FEATURES + US_INTERACTIONS,
+    "own_us_intl_x": OWN_FEATURES + [BETA] + US_MARKET_FEATURES + US_INTERACTIONS
+                     + INTL_FEATURES + INTL_INTERACTIONS,
+    # Robustness: 10 international markets instead of 7.
+    "own_us_intl_ext": OWN_FEATURES + US_MARKET_FEATURES + INTL_FEATURES + EXTRA_INTL_FEATURES,
 }
+# The original 30 features. The dataset keeps exactly the rows where all of these (plus
+# beta and the extra indexes) exist, so every feature set is evaluated on identical rows.
 ALL_FEATURES = FEATURE_SETS["all"]
+STORED_FEATURES = ALL_FEATURES + [BETA] + EXTRA_INTL_FEATURES
+
+
+def add_interactions(df):
+    """Add beta x index-return columns (computed on load, not stored)."""
+    out = df.copy()
+    for f in US_MARKET_FEATURES + INTL_FEATURES:
+        out[f"beta_x_{f}"] = out[BETA] * out[f]
+    return out
 
 
 def _stack(frames):
@@ -55,6 +81,27 @@ def own_stock_features(close, volume):
         "volume_ratio_20d": (volume / volume.rolling(20).mean()).replace([np.inf, -np.inf], np.nan),
     }
     return _stack(feats)
+
+
+def stock_beta(close, benchmark, window=config.BETA_WINDOW):
+    """Rolling beta of each stock's daily return to the benchmark's, using days <= t."""
+    rets = close.pct_change(fill_method=None)
+    b = benchmark.pct_change(fill_method=None)
+    mean_xy = rets.mul(b, axis=0).rolling(window).mean()
+    cov = mean_xy - rets.rolling(window).mean().mul(b.rolling(window).mean(), axis=0)
+    var = b.rolling(window).var(ddof=0)
+    return cov.div(var, axis=0)
+
+
+def extra_index_features(index_prices, calendar):
+    """1- and 5-day returns of the robustness-check indexes on the US calendar."""
+    aligned = align_to_us_calendar(index_prices[config.EXTRA_INTL_INDEXES], calendar,
+                                   limit=config.EXTRA_FFILL_LIMIT)
+    feats = {}
+    for idx in config.EXTRA_INTL_INDEXES:
+        feats[f"{idx}_ret_1d"] = aligned[idx].pct_change(fill_method=None)
+        feats[f"{idx}_ret_5d"] = aligned[idx].pct_change(5, fill_method=None)
+    return pd.DataFrame(feats)
 
 
 def market_features(aligned_index_prices):
@@ -97,15 +144,16 @@ def build_dataset(close, volume, index_prices, calendar):
     """Assemble the modeling table: one row per (sample date, ticker).
 
     Samples every SAMPLE_EVERY-th US trading day within [START_DATE, END_DATE], and
-    drops rows missing any feature in ALL_FEATURES so every feature set is evaluated
-    on identical rows.
+    drops rows missing any stored feature so every feature set is evaluated on
+    identical rows. `index_prices` must include the core and extra indexes.
     """
     close = close.reindex(calendar)
     volume = volume.reindex(calendar)
-    aligned = align_to_us_calendar(index_prices, calendar)
+    aligned = align_to_us_calendar(index_prices[config.CORE_INDEXES], calendar)
 
     own = own_stock_features(close, volume)
-    mkt = market_features(aligned)
+    own[BETA] = stock_beta(close, aligned[config.BENCHMARK]).stack(future_stack=True)
+    mkt = market_features(aligned).join(extra_index_features(index_prices, calendar))
     labels = forward_labels(close, aligned[config.BENCHMARK])
 
     df = own.join(labels).join(mkt, on="Date")
@@ -113,7 +161,7 @@ def build_dataset(close, volume, index_prices, calendar):
     window = calendar[(calendar >= config.START_DATE) & (calendar <= config.END_DATE)]
     sample_dates = window[::config.SAMPLE_EVERY]
     df = df[df.index.get_level_values("Date").isin(sample_dates)]
-    df = df.dropna(subset=ALL_FEATURES + ["label"])
+    df = df.dropna(subset=STORED_FEATURES + ["label"])
     df["label"] = df["label"].astype(int)
     df["mkt_bull"] = df["mkt_bull"].astype(int)
     return df.reset_index()
