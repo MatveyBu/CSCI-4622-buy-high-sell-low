@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 from sklearn.metrics import roc_auc_score
 
-from bhsl.compare import SortedScores, paired_lift, per_date_auc
+from bhsl.compare import SortedScores, bh_adjust, boot_p, paired_lift, per_date_auc, regime_difference
 
 
 @pytest.fixture
@@ -58,3 +58,31 @@ def test_per_date_auc_ignores_single_class_dates():
     aucs = per_date_auc(dates, y, p)
     assert aucs.iloc[0] == 1.0
     assert np.isnan(aucs.iloc[1])
+
+
+def test_bh_adjust_matches_hand_computation():
+    q = bh_adjust([0.01, 0.04, 0.03, 0.5])
+    # Sorted p: .01 .03 .04 .5 -> p*n/rank = .04 .06 .0533 .5 -> step-up min = .04 .0533 .0533 .5
+    np.testing.assert_allclose(q, [0.04, 0.16 / 3, 0.16 / 3, 0.5])
+
+
+def test_boot_p_never_zero_and_two_sided():
+    assert boot_p(np.ones(99)) == pytest.approx(1 / 100)
+    assert boot_p(np.ones(99), two_sided=True) == pytest.approx(2 / 100)
+    assert boot_p(np.r_[-np.ones(50), np.ones(50)], two_sided=True) == 1.0
+
+
+def test_regime_difference_detects_gain_in_one_regime_only(scores):
+    y, p = scores
+    rng = np.random.default_rng(3)
+    dates = pd.date_range("2010-01-01", periods=50).repeat(10)
+    regime = np.where(np.arange(500) < 250, "high", "low")
+    noise = rng.random(len(y))
+    # The new model is better only in the high regime.
+    new_p = np.where(regime == "high", p, noise)
+    base = pd.DataFrame({"Date": dates, "label": y, "prob": noise, "vol_regime": regime})
+    new = base.assign(prob=new_p)
+    r = regime_difference(base, new, "vol_regime", "high", "low", 300, np.random.default_rng(0))
+    assert r["gain_low"] == 0
+    assert r["difference"] > 0 and r["difference_lo"] > 0
+    assert r["p_two_sided"] < 0.05

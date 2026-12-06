@@ -90,9 +90,10 @@ def patch_legend(ax, items, **kwargs):
     return legend(ax, handles=handles, **kwargs)
 
 
-def save(fig, path):
+def save(fig, path, layout=True):
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig.tight_layout()
+    if layout and not fig.get_layout_engine():
+        fig.tight_layout()
     fig.savefig(path, dpi=200)
     plt.close(fig)
     print(f"  wrote {path.name}")
