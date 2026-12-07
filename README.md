@@ -30,6 +30,7 @@ for fs in own own_us own_us_intl all; do python -m bhsl.run_experiment --feature
 for fs in own_us_x own_us_intl_x own_us_intl_ext; do python -m bhsl.run_experiment --feature-set $fs; done
 python -m bhsl.run_experiment --feature-set own_us_intl --per-regime
 python -m bhsl.compare             # -> results/comparison/*.csv, results/figures/*.png
+python -m bhsl.backtest            # stretch goal: trading backtest -> results/backtest/
 ```
 
 ## Repository layout
@@ -55,6 +56,7 @@ bhsl/
   compare.py             CLI: feature-set lift, regime differences, accuracy vs majority,
                          calibration, all with date-bootstrap CIs; results figures
   figures.py, plotting.py  data/method figures; shared slide style
+  backtest.py            CLI: stretch goal, would the predictions have made money
 notebooks/               exploration and figures
 tests/                   synthetic-data tests for look-ahead, labels, splits
 results/<feature_set>/   predictions + metrics CSVs                                [ignored]
@@ -179,6 +181,24 @@ Logistic regression is well calibrated (expected calibration error 0.012: when i
 
 Caveats: AdaBoost runs vary by about ±0.0006 AUC. Dates are resampled as whole units, but neighboring weeks are still correlated, so the confidence intervals may be slightly narrow. The BH correction treats every slice as a separate hypothesis, which is conservative for the pre-planned Q1/Q2 tests.
 
+### Stretch goal: would it have made money? (`bhsl/backtest.py`)
+
+Uses the saved predictions, no retraining. Every sample date (weekly) we rebalance and hold for the next 5 trading days, so holding periods are back to back. Costs are 10 bps per side, charged on the share of holdings that changes (about 55–60% of each leg turns over every week).
+
+| Strategy (`own_us_intl`) | What it tests | Logreg: return/yr before → after costs | AdaBoost: before → after | Sharpe after costs (logreg / AdaBoost) |
+|---|---|---|---|---|
+| Long top 20%, short bottom 20% | Stock picking | +13.6% → +1.9% | +11.6% → +0.8% | 0.10 / 0.05 |
+| Top 20% minus all 113 stocks | Long-only stock picking | +7.2% → +1.2% | +6.0% → +0.3% | 0.11 / 0.03 |
+| Long stocks vs NYA when the model expects them to win, else reverse | Timing (where market features helped) | +0.7% → −8.9% | +3.3% → −5.2% | −2.04 / −1.19 |
+| Always long our stocks vs NYA (no model) | Survivorship bias | +8.1% | +8.1% | 2.02 |
+
+1. **Stock picking makes money before costs and almost none after.** The long-short spread is real (+13.6%/yr, t ≈ 3.0), but it trades about 60% of each leg every week, and it breaks even at about 11–12 bps per side (11–14 across feature sets). That's roughly what a small investor pays, and more than a large one does.
+2. **It isn't the international features.** Own-stock features alone do as well as or better than the full feature set, which fits the main finding. Logistic regression's weights point to short-term reversal (recent losers bounce back), a well-known effect that is strongest in crises. Almost all the profit comes from high-volatility weeks (about +38%/yr before costs, vs about 0 in low volatility), mostly 2008–09.
+3. **Timing loses money.** It earns less than just staying long even before costs, and switching sides costs 40 bps a time. The pooled-AUC gain from market features is too small to trade.
+4. **Survivorship bias is large.** Holding our 113 stocks against NYA earns 8.1%/yr with a Sharpe ratio of 2.0 and no model at all, because the stocks were picked in 2021 from the S&P 500. That's why the stock-picking strategies are measured within our universe, where this bias cancels out.
+
+Figures: `backtest_sharpe.png` (all strategies, all feature sets), `backtest_long_short.png` (cumulative, before and after costs), `backtest_timing.png` (timing vs always long).
+
 ### Figures (`results/figures/`, 16:9 for slides)
 
 | Figure | Shows |
@@ -222,7 +242,8 @@ Regenerate with `python -m bhsl.figures` (data and method figures) and `python -
 - [x] Regime-specific models vs one pooled model
 - [x] Extra Kaggle indexes (Shanghai, Shenzhen, Taiwan) as a robustness check; India and South Africa start too late
 - [ ] EDA notebook built on the figures above
-- [ ] Stretch goals: lead-lag between markets, learned regimes (e.g. HMM), a simple long-short backtest, regression on `excess_return`
+- [x] Stretch goal: long-short / long-only / timing backtest with trading costs
+- [ ] Other stretch goals: lead-lag between markets, learned regimes (e.g. HMM), regression on `excess_return`
 
 ## References
 
