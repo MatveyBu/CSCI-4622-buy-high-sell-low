@@ -197,7 +197,7 @@ Uses the saved predictions, no retraining. Every sample date (weekly) we rebalan
 3. **Timing loses money.** It earns less than just staying long even before costs, and switching sides costs 40 bps a time. The pooled-AUC gain from market features is too small to trade.
 4. **Survivorship bias is large.** Holding our 113 stocks against NYA earns 8.1%/yr with a Sharpe ratio of 2.0 and no model at all, because the stocks were picked in 2021 from the S&P 500. That's why the stock-picking strategies are measured within our universe, where this bias cancels out.
 
-Figures: `backtest_sharpe.png` (all strategies, all feature sets), `backtest_long_short.png` (cumulative, before and after costs), `backtest_timing.png` (timing vs always long).
+Figures: `backtest_10k.png` and `backtest_10k.gif` (slide version: what $10,000 in the long-short strategy becomes, before and after costs; the GIF draws the lines in over time), `backtest_sharpe.png` (all strategies, all feature sets), `backtest_long_short.png` (cumulative, before and after costs), `backtest_timing.png` (timing vs always long).
 
 ### Figures (`results/figures/`, 16:9 for slides)
 

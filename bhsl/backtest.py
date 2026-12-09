@@ -170,6 +170,94 @@ def plot_cumulative(periods, strategy, out_path, title):
     P.save(fig, out_path)
 
 
+START_DOLLARS = 10_000
+
+
+def _dollar_curves(periods, model="logreg", feature_set="own_us_intl", strategy="long_short"):
+    g = periods[(periods["feature_set"] == feature_set) & (periods["model"] == model)]
+    g = g.sort_values("Date")
+    start = g["Date"].iloc[0] - pd.Timedelta(days=7)
+    dates = pd.concat([pd.Series([start]), g["Date"]], ignore_index=True)
+    curves = {}
+    for kind in ("gross", "net"):
+        wealth = START_DOLLARS * (1 + g[f"{strategy}_{kind}"]).cumprod()
+        curves[kind] = np.concatenate([[START_DOLLARS], wealth.to_numpy()])
+    return dates, curves
+
+
+def _money(v):
+    return f"${v / 1000:,.0f}k" if v >= 20_000 else f"${v / 1000:,.1f}k"
+
+
+def _dollar_axes(ax, dates, curves, cost_bps):
+    """Axes, crash shading and annotations shared by the static and animated versions."""
+    ax.set_xlim(dates.iloc[0], dates.iloc[-1] + pd.Timedelta(days=700))
+    ax.set_ylim(0, max(curves["gross"].max(), START_DOLLARS) * 1.12)
+    ax.yaxis.set_major_formatter(lambda v, _: f"${v / 1000:,.0f}k" if v else "$0")
+    ax.axhline(START_DOLLARS, color=P.INK_2, linewidth=1, linestyle=":")
+    ax.text(pd.Timestamp("2013-01-01"), START_DOLLARS * 0.88, "$10k starting money (break even)",
+            color=P.INK_2, fontsize=11, va="top")
+    ax.axvspan(pd.Timestamp("2008-09-01"), pd.Timestamp("2009-06-30"), color=P.GRID, alpha=0.8,
+               linewidth=0)
+    ax.text(pd.Timestamp("2009-02-01"), ax.get_ylim()[1] * 0.97, "2008–09 crash:\nmost of the gain",
+            color=P.INK_2, fontsize=11, ha="center", va="top")
+    P.style_axes(ax, f"$10,000 traded on our model's picks, 2006–2021 (cost {cost_bps:g} bps per trade)",
+                 "Portfolio value")
+
+
+def plot_dollars(periods, out_path, cost_bps):
+    """Slide version of the long-short backtest: what $10,000 would have become."""
+    if periods[periods["feature_set"] == "own_us_intl"].empty:
+        return
+    dates, curves = _dollar_curves(periods)
+    fig, ax = P.new_figure()
+    _dollar_axes(ax, dates, curves, cost_bps)
+    styles = {"gross": (P.BLUE, "Before trading costs"), "net": (P.ORANGE, "After trading costs")}
+    for kind, (color, label) in styles.items():
+        ax.plot(dates, curves[kind], color=color, linewidth=2.4)
+        end = curves[kind][-1]
+        ax.annotate(f"{label}\n{_money(end)}", (dates.iloc[-1], end), xytext=(10, 0),
+                    textcoords="offset points", va="center", color=P.INK, fontsize=13)
+    P.save(fig, out_path)
+
+
+def animate_dollars(periods, out_path, cost_bps, frames=150, fps=20):
+    """Animated GIF of `plot_dollars`: both lines draw in over time, values ticking up."""
+    from matplotlib.animation import FuncAnimation, PillowWriter
+
+    if periods[periods["feature_set"] == "own_us_intl"].empty:
+        return
+    dates, curves = _dollar_curves(periods)
+    fig, ax = P.new_figure()
+    _dollar_axes(ax, dates, curves, cost_bps)
+    styles = {"gross": (P.BLUE, "Before trading costs"), "net": (P.ORANGE, "After trading costs")}
+    lines, labels = {}, {}
+    for kind, (color, _) in styles.items():
+        (lines[kind],) = ax.plot([], [], color=color, linewidth=2.4)
+        labels[kind] = ax.annotate("", (dates.iloc[0], START_DOLLARS), xytext=(10, 0),
+                                   textcoords="offset points", va="center", color=P.INK, fontsize=13)
+    n = len(dates)
+    # Hold the final frame for ~2 seconds before the GIF loops.
+    stops = list(np.linspace(2, n, frames).astype(int)) + [n] * (2 * fps)
+
+    def draw(i):
+        stop = stops[i]
+        for kind, (_, label) in styles.items():
+            lines[kind].set_data(dates.iloc[:stop], curves[kind][:stop])
+            value = curves[kind][stop - 1]
+            labels[kind].xy = (dates.iloc[stop - 1], value)
+            labels[kind].set_text(f"{label}\n{_money(value)}")
+        return [*lines.values(), *labels.values()]
+
+    draw(len(stops) - 1)  # lay out with the widest end labels in place
+    fig.tight_layout()
+    anim = FuncAnimation(fig, draw, frames=len(stops), blit=False)
+    anim.save(out_path, writer=PillowWriter(fps=fps), dpi=100)
+    import matplotlib.pyplot as plt
+    plt.close(fig)
+    print(f"  wrote {out_path.name}")
+
+
 def plot_sharpe(summary, out_path, cost_bps):
     """Net Sharpe ratio of each strategy and feature set, both models."""
     import matplotlib.pyplot as plt
@@ -217,6 +305,8 @@ def main():
     summary.to_csv(out_dir / "summary.csv", index=False)
 
     plot_sharpe(summary, fig_dir / "backtest_sharpe.png", args.cost_bps)
+    plot_dollars(periods, fig_dir / "backtest_10k.png", args.cost_bps)
+    animate_dollars(periods, fig_dir / "backtest_10k.gif", args.cost_bps)
     plot_cumulative(periods, "long_short", fig_dir / "backtest_long_short.png",
                     "Long top 20%, short bottom 20% (own + US + international)")
     plot_cumulative(periods, "timing", fig_dir / "backtest_timing.png",
