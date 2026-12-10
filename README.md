@@ -31,6 +31,8 @@ for fs in own_us_x own_us_intl_x own_us_intl_ext; do python -m bhsl.run_experime
 python -m bhsl.run_experiment --feature-set own_us_intl --per-regime
 python -m bhsl.compare             # -> results/comparison/*.csv, results/figures/*.png
 python -m bhsl.backtest            # stretch goal: trading backtest -> results/backtest/
+# metric CSVs can be rebuilt from saved predictions without retraining:
+#   python -m bhsl.run_experiment --feature-set own_us_intl --metrics-only
 ```
 
 ## Repository layout
@@ -57,14 +59,16 @@ bhsl/
                          calibration, all with date-bootstrap CIs; results figures
   figures.py, plotting.py  data/method figures; shared slide style
   backtest.py            CLI: stretch goal, would the predictions have made money
-notebooks/               exploration and figures
 tests/                   synthetic-data tests for look-ahead, labels, splits
-results/<feature_set>/   predictions + metrics CSVs                                [ignored]
+results/<feature_set>/   metrics CSVs [tracked]; predictions.parquet               [ignored]
+results/comparison/      lift, regime-difference, vs-majority, calibration tables  [tracked]
+results/backtest/        backtest summary and per-period returns                   [tracked]
+results/figures/         slide figures                                             [tracked]
 ```
 
 ## Design
 
-**Data.** Index closes come from the Kaggle file. Stock prices (split and dividend adjusted) come from Yahoo Finance via `yfinance`. All series are aligned to the US trading calendar (NYA's dates). Foreign indexes are forward-filled across their own holidays for at most 3 days. Rows with longer gaps are dropped. Index volume is not used because ~38% of it is recorded as 0.
+**Data.** Index closes come from the Kaggle file. Stock prices (split and dividend adjusted) come from Yahoo Finance via `yfinance`. All series are aligned to the US trading calendar (NYA's dates). Foreign indexes are forward-filled across their own holidays for at most 3 days. Rows with longer gaps are dropped. Index volume is not used because ~38% of it is recorded as 0. Three intended tickers (K, BK, MMC) no longer return price history from Yahoo, so MCK, BEN and ADM replaced them.
 
 **Samples.** One row per (stock, date). We sample every 5th US trading day from 2000-01-01 to 2021-05-28, so the 5-day labels never overlap. Rows missing any feature are dropped, which keeps every feature set evaluated on *identical* rows. Current build: **119,666 rows, 113 stocks, 1,059 dates.**
 
@@ -167,6 +171,16 @@ Asian and European markets close before the US session, and the TSX closes at th
 
 No model beats always predicting the training majority class ("outperform") on accuracy. With `own_us_intl`, logreg is 51.7% vs 51.8% for the majority guess (−0.1 pp [−1.0, +0.8]); AdaBoost is −0.0 pp [−0.9, +0.8]. In high-volatility and bear periods both models beat it by 1.2–1.7 pp, but those CIs include zero. Accuracy at a 0.5 threshold is the wrong yardstick for a signal this weak: the models rank better than chance (AUC) but rarely move a probability across 0.5 in the right direction. That's why the comparisons use AUC.
 
+| Feature set | Logreg acc / precision / recall / F1 | AdaBoost acc / precision / recall / F1 |
+|---|---|---|
+| majority | 0.518 / 0.518 / 1.000 / 0.682 | same |
+| `own` | 0.515 / 0.522 / 0.746 / 0.614 | 0.518 / 0.523 / 0.787 / 0.628 |
+| `own_us` | 0.519 / 0.526 / 0.712 / 0.605 | 0.518 / 0.524 / 0.735 / 0.612 |
+| `own_us_intl` | 0.517 / 0.526 / 0.681 / 0.593 | 0.517 / 0.526 / 0.675 / 0.591 |
+| `all` | 0.516 / 0.526 / 0.640 / 0.578 | 0.512 / 0.523 / 0.657 / 0.583 |
+
+All at a 0.5 threshold, with "outperform" as the positive class. The majority baseline has the highest F1 only because it predicts "outperform" for every row (recall 1.0). Adding features makes the models more selective: precision rises slightly and recall falls.
+
 Logistic regression is well calibrated (expected calibration error 0.012: when it says 53%, about 53% outperform). AdaBoost is overconfident (ECE 0.038): its probabilities run from about 40% to 63%, but the observed rate only spans 49–55%. That's why AdaBoost's Brier score is worse than the majority baseline's even though its AUC is higher.
 
 ### Findings
@@ -228,6 +242,7 @@ Regenerate with `python -m bhsl.figures` (data and method figures) and `python -
 
 - **Survivorship bias:** the universe is stocks that were still in the S&P 500 and listed in 2021, chosen in hindsight. This affects all feature sets equally, so the *relative* comparison holds up better than the absolute numbers.
 - **Mostly large caps:** these stocks make up most of the NYSE Composite's weight, which limits how far they can deviate from the benchmark. That may be part of why the effects are small.
+- **Benchmark excludes dividends:** stock prices are dividend-adjusted (total return), but the Kaggle NYA series is a price index (its "Adj Close" equals its Close). Stocks get their dividends (~2%/yr) and the benchmark doesn't, which tilts the labels toward "outperform" (part of the 51.6% base rate) and inflates the always-long backtest return. It shifts all feature sets equally, so the comparisons are unaffected; a total-return benchmark would fix it.
 - Yahoo's adjusted prices can be revised over time, so re-downloading may shift results slightly.
 - Kaggle index data ends in late May / early June 2021, and 2021 is a partial test year.
 
@@ -244,6 +259,7 @@ Regenerate with `python -m bhsl.figures` (data and method figures) and `python -
 - [ ] EDA notebook built on the figures above
 - [x] Stretch goal: long-short / long-only / timing backtest with trading costs
 - [ ] Other stretch goals: lead-lag between markets, learned regimes (e.g. HMM), regression on `excess_return`
+- [ ] Survivorship-free universe (historical index membership) and a total-return benchmark
 
 ## References
 

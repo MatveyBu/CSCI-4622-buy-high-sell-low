@@ -117,3 +117,18 @@ def test_vol_terciles_use_training_cutoffs():
     regimes = assign_regimes(test, cutoffs)
     assert list(regimes["vol_regime"]) == ["low", "medium", "high"]
     assert list(regimes["trend_regime"]) == ["bull", "bear", "bull"]
+
+
+def test_threshold_metrics_match_hand_computation():
+    from bhsl.evaluate import classification_metrics
+
+    y = np.array([1, 1, 1, 0, 0, 0])
+    prob = np.array([0.9, 0.6, 0.2, 0.7, 0.4, 0.1])  # predicted positive: rows 0, 1, 3
+    m = classification_metrics(y, prob)
+    assert m["precision"] == pytest.approx(2 / 3)
+    assert m["recall"] == pytest.approx(2 / 3)
+    assert m["f1"] == pytest.approx(2 / 3)
+    assert m["accuracy"] == pytest.approx(4 / 6)
+    # Predicting "outperform" for everyone: recall 1, precision = base rate.
+    m = classification_metrics(y, np.full(6, 0.55))
+    assert (m["recall"], m["precision"]) == (1.0, 0.5)

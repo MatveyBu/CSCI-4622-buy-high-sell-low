@@ -3,6 +3,9 @@
     python -m bhsl.run_experiment                          # baseline: own-stock features
     python -m bhsl.run_experiment --feature-set own_us_intl
     python -m bhsl.run_experiment --feature-set own_us_intl --per-regime
+    python -m bhsl.run_experiment --feature-set own_us_intl --metrics-only
+
+--metrics-only rewrites the metric CSVs from saved predictions without retraining.
 
 --per-regime trains a separate model for each volatility tercile (training rows are
 assigned with the training-period cutoffs) and predicts each test row with the model
@@ -76,6 +79,24 @@ def run(df, feature_set, models, first_test_year, per_regime=False):
     return pd.concat(preds, ignore_index=True), pd.DataFrame(importances)
 
 
+def result_dir(feature_set, per_regime=False):
+    return config.RESULTS_DIR / (feature_set + ("_per_regime" if per_regime else ""))
+
+
+def write_metrics(preds, out_dir):
+    """Write overall / by-year / by-regime metric CSVs; return overall and by-regime."""
+    overall = metrics_by(preds, [])
+    by_year = metrics_by(preds, ["test_year"])
+    by_regime = pd.concat([
+        metrics_by(preds, ["vol_regime"]).rename(columns={"vol_regime": "regime"}).assign(regime_type="volatility"),
+        metrics_by(preds, ["trend_regime"]).rename(columns={"trend_regime": "regime"}).assign(regime_type="trend"),
+    ], ignore_index=True)
+    overall.to_csv(out_dir / "metrics_overall.csv", index=False)
+    by_year.to_csv(out_dir / "metrics_by_year.csv", index=False)
+    by_regime.to_csv(out_dir / "metrics_by_regime.csv", index=False)
+    return overall, by_regime
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--feature-set", default="own", choices=FEATURE_SETS)
@@ -83,7 +104,15 @@ def main():
     parser.add_argument("--first-test-year", type=int, default=config.FIRST_TEST_YEAR)
     parser.add_argument("--per-regime", action="store_true",
                         help="train one model per volatility tercile")
+    parser.add_argument("--metrics-only", action="store_true",
+                        help="recompute metric CSVs from saved predictions, no retraining")
     args = parser.parse_args()
+
+    if args.metrics_only:
+        out_dir = result_dir(args.feature_set, args.per_regime)
+        write_metrics(pd.read_parquet(out_dir / "predictions.parquet"), out_dir)
+        print(f"Rewrote metrics in {out_dir} from saved predictions")
+        return
 
     df = pd.read_parquet(config.DATASET).sort_values(["Date", "Ticker"]).reset_index(drop=True)
     df = add_interactions(df)
@@ -92,25 +121,16 @@ def main():
 
     preds, importances = run(df, args.feature_set, args.models, args.first_test_year, args.per_regime)
 
-    overall = metrics_by(preds, [])
-    by_year = metrics_by(preds, ["test_year"])
-    by_regime = pd.concat([
-        metrics_by(preds, ["vol_regime"]).rename(columns={"vol_regime": "regime"}).assign(regime_type="volatility"),
-        metrics_by(preds, ["trend_regime"]).rename(columns={"trend_regime": "regime"}).assign(regime_type="trend"),
-    ], ignore_index=True)
-
-    out_dir = config.RESULTS_DIR / (args.feature_set + ("_per_regime" if args.per_regime else ""))
+    out_dir = result_dir(args.feature_set, args.per_regime)
     out_dir.mkdir(parents=True, exist_ok=True)
     preds.to_parquet(out_dir / "predictions.parquet", index=False)
-    overall.to_csv(out_dir / "metrics_overall.csv", index=False)
-    by_year.to_csv(out_dir / "metrics_by_year.csv", index=False)
-    by_regime.to_csv(out_dir / "metrics_by_regime.csv", index=False)
+    overall, by_regime = write_metrics(preds, out_dir)
     if not importances.empty:
         importances.to_csv(out_dir / "feature_importance_by_year.csv", index=False)
         importances.groupby("model").mean(numeric_only=True).drop(columns="test_year").T \
             .to_csv(out_dir / "feature_importance.csv")
 
-    cols = ["model", "n", "base_rate", "accuracy", "auc", "brier"]
+    cols = ["model", "n", "base_rate", "accuracy", "f1", "auc", "brier"]
     pd.set_option("display.width", 120)
     print(f"\nOverall (pooled over test years {args.first_test_year}+):")
     print(overall[cols].to_string(index=False, float_format="%.4f"))

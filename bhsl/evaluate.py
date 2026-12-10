@@ -2,19 +2,29 @@
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
+from sklearn.metrics import (accuracy_score, brier_score_loss, f1_score, log_loss, precision_score,
+                             recall_score, roc_auc_score)
 
 VOL_REGIMES = ["low", "medium", "high"]
 
 
 def classification_metrics(y_true, prob):
+    """Threshold metrics use 0.5; "positive" means the stock outperforms NYA.
+
+    F1 rewards predicting "outperform" for everyone (the majority baseline gets the
+    highest F1 that way), so AUC remains the main comparison metric.
+    """
     y_true = np.asarray(y_true)
     prob = np.asarray(prob)
+    pred = prob >= 0.5
     both_classes = len(np.unique(y_true)) == 2
     return {
         "n": len(y_true),
         "base_rate": y_true.mean(),
-        "accuracy": accuracy_score(y_true, prob >= 0.5),
+        "accuracy": accuracy_score(y_true, pred),
+        "precision": precision_score(y_true, pred, zero_division=0),
+        "recall": recall_score(y_true, pred, zero_division=0),
+        "f1": f1_score(y_true, pred, zero_division=0),
         "auc": roc_auc_score(y_true, prob) if both_classes else np.nan,
         "brier": brier_score_loss(y_true, prob, labels=[0, 1]),
         "log_loss": log_loss(y_true, prob, labels=[0, 1]),
